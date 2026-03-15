@@ -300,6 +300,9 @@
             document.body.className = isOn ? 'on' : 'off';
             playClickSound();
             if (isOn) {
+                if (humAudio && humAudio.paused) {
+                    humAudio.play().catch(() => {});
+                }
                 fadeHum(1, 0.3);
             } else {
                 fadeHum(0, 0.3);
@@ -311,6 +314,8 @@
             // Init audio on first user interaction (browsers require a gesture)
             if (!audioCtx) {
                 initAudio();
+            } else if (audioCtx.state === 'suspended') {
+                audioCtx.resume();
             }
 
             // Instead of local change, emit to server
