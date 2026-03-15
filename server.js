@@ -13,12 +13,27 @@ app.use(express.static(path.join(__dirname, 'client')));
 // Global state
 let isLightOn = false;
 const players = {};
+let lightSideTime = 0;
+let darkSideTime = 0;
+let lastStateChange = Date.now();
+
+function getScores() {
+    const now = Date.now();
+    const elapsed = now - lastStateChange;
+    return {
+        lightSide: isLightOn ? lightSideTime + elapsed : lightSideTime,
+        darkSide: !isLightOn ? darkSideTime + elapsed : darkSideTime
+    };
+}
 
 io.on('connection', (socket) => {
     console.log(`User connected: ${socket.id}`);
 
     // Send the current state of the light switch to the new user
     socket.emit('state_change', isLightOn);
+    
+    // Send the current score state to the new user
+    socket.emit('score_update', getScores());
 
     // Add new player to our state and notify others
     players[socket.id] = { x: 50, y: 50 }; // Default to center
@@ -35,10 +50,20 @@ io.on('connection', (socket) => {
 
     // Handle light switch toggles
     socket.on('toggle', (state) => {
+        const now = Date.now();
+        const elapsed = now - lastStateChange;
+        if (isLightOn) {
+            lightSideTime += elapsed;
+        } else {
+            darkSideTime += elapsed;
+        }
+        lastStateChange = now;
         isLightOn = state;
-        // Broadcast the new state to all clients including the sender
+        
+        // Broadcast the new state and scores to all clients including the sender
         // We broadcast to all to ensure perfectly sync'd states
         io.emit('state_change', isLightOn);
+        io.emit('score_update', getScores());
     });
 
     // Handle disconnects
@@ -48,6 +73,11 @@ io.on('connection', (socket) => {
         io.emit('player_disconnect', socket.id);
     });
 });
+
+// Periodic score updates
+setInterval(() => {
+    io.emit('score_update', getScores());
+}, 1000);
 
 const PORT = process.env.PORT || 8080;
 server.listen(PORT, '0.0.0.0', () => {

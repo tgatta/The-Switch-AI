@@ -125,26 +125,80 @@
         body.on .toggle-nub {
             top: 2px;
         }
-    /* Ghost Cursors */
-    .ghost-cursor {
-        position: absolute;
-        width: 36px;
-        height: 36px;
-        background-image: url('cursor.svg');
-        background-size: contain;
-        background-repeat: no-repeat;
-        opacity: 0.5;
-        pointer-events: none;
-        z-index: 1000;
-        transition: left 0.05s linear, top 0.05s linear;
-        /* Arrow tip is top-left, so no translation needed here */
-    }
-    
-    /* Give ghost cursors a neat trail or tail effect if needed, but a circle is fine for now */
+
+        /* Ghost Cursors */
+        .ghost-cursor {
+            position: absolute;
+            width: 36px;
+            height: 36px;
+            background-image: url('cursor.svg');
+            background-size: contain;
+            background-repeat: no-repeat;
+            opacity: 0.5;
+            pointer-events: none;
+            z-index: 1000;
+            transition: left 0.05s linear, top 0.05s linear;
+            /* Arrow tip is top-left, so no translation needed here */
+        }
+
+        /* Give ghost cursors a neat trail or tail effect if needed, but a circle is fine for now */
+
+        /* ── Scoreboard ── */
+        #scoreboard {
+            position: absolute;
+            top: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            display: flex;
+            gap: 40px;
+            font-size: 1.2rem;
+            color: rgba(255, 255, 255, 0.7);
+            background: rgba(0, 0, 0, 0.2);
+            padding: 10px 20px;
+            border-radius: 8px;
+            backdrop-filter: blur(4px);
+            z-index: 100;
+            transition: color 0.3s, background 0.3s;
+        }
+
+        body.on #scoreboard {
+            color: rgba(0, 0, 0, 0.7);
+            background: rgba(255, 255, 255, 0.3);
+        }
+
+        .score-box {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+        }
+
+        .score-label {
+            font-size: 0.8rem;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            margin-bottom: 4px;
+        }
+
+        .score-value {
+            font-weight: 600;
+            font-family: monospace;
+            font-size: 1.4rem;
+        }
     </style>
 </head>
 
 <body class="off">
+
+    <div id="scoreboard">
+        <div class="score-box">
+            <div class="score-label">Dark Side</div>
+            <div class="score-value" id="score-dark">0s</div>
+        </div>
+        <div class="score-box">
+            <div class="score-label">Light Side</div>
+            <div class="score-value" id="score-light">0s</div>
+        </div>
+    </div>
 
     <div class="switch-plate">
         <div class="screw top"></div>
@@ -153,7 +207,7 @@
         </div>
         <div class="screw bottom"></div>
     </div>
-    
+
     <div id="cursors-container"></div>
     <script src="/socket.io/socket.io.js"></script>
 
@@ -165,17 +219,33 @@
         let audioCtx = null;
         let humAudio = null;
         let humFadeInterval = null;
-        
+
         const cursorsContainer = document.getElementById('cursors-container');
         const cursors = {}; // Map of socket IDs to cursor elements
 
         // ─── Socket.IO Events ──────────────────────
+        function formatTime(ms) {
+            const totalSeconds = Math.floor(ms / 1000);
+            const hours = Math.floor(totalSeconds / 3600);
+            const minutes = Math.floor((totalSeconds % 3600) / 60);
+            const seconds = totalSeconds % 60;
+            
+            if (hours > 0) return `${hours}h ${minutes}m ${seconds}s`;
+            if (minutes > 0) return `${minutes}m ${seconds}s`;
+            return `${seconds}s`;
+        }
+
         socket.on('state_change', (state) => {
             if (!audioCtx) initAudio(); // Ensure audio is ready if server toggles first
             if (isOn !== state) {
                 isOn = state;
                 updateSwitchUI();
             }
+        });
+
+        socket.on('score_update', (scores) => {
+            document.getElementById('score-light').textContent = formatTime(scores.lightSide);
+            document.getElementById('score-dark').textContent = formatTime(scores.darkSide);
         });
 
         socket.on('players_update', (playersData) => {
@@ -226,15 +296,44 @@
         });
 
         // ─── Audio Setup ───────────────────────────
+        const upAudioFiles = ['up1.mp3', 'up2.mp3', 'up3.mp3'];
+        const downAudioFiles = ['down1.mp3', 'down2.mp3', 'down3.mp3'];
+        const audioCache = { up: [], down: [] };
+
         function initAudio() {
             if (audioCtx) return;
             audioCtx = new (window.AudioContext || window.webkitAudioContext)();
 
             // === Fluorescent Hum (Wav via Audio element – no CORS issues) ===
-            humAudio = new Audio('hum1.wav');
+            humAudio = new Audio('light_hum.mp3');
             humAudio.loop = true;
             humAudio.volume = 0;
             humAudio.play().catch(() => { });
+
+            // Preload switch sounds using Web Audio API buffer pattern
+            const loadBuffer = async (url) => {
+                const response = await fetch(url);
+                const arrayBuffer = await response.arrayBuffer();
+                return await audioCtx.decodeAudioData(arrayBuffer);
+            };
+
+            upAudioFiles.forEach(async (file) => {
+                try {
+                    const buffer = await loadBuffer(file);
+                    audioCache.up.push(buffer);
+                } catch (e) {
+                    console.error('Failed to load ' + file, e);
+                }
+            });
+
+            downAudioFiles.forEach(async (file) => {
+                try {
+                    const buffer = await loadBuffer(file);
+                    audioCache.down.push(buffer);
+                } catch (e) {
+                    console.error('Failed to load ' + file, e);
+                }
+            });
         }
 
         // ─── Smooth volume fade ───────────────────
@@ -258,42 +357,52 @@
             if (!audioCtx) return;
             const now = audioCtx.currentTime;
 
-            // Short burst of filtered noise = mechanical click
-            const bufLen = Math.floor(audioCtx.sampleRate * 0.04);
-            const buf = audioCtx.createBuffer(1, bufLen, audioCtx.sampleRate);
-            const ch = buf.getChannelData(0);
-            for (let i = 0; i < bufLen; i++) {
-                const env = Math.exp(-i / (bufLen * 0.08));
-                ch[i] = (Math.random() * 2 - 1) * env;
+            const buffers = isOn ? audioCache.up : audioCache.down;
+            
+            if (buffers && buffers.length > 0) {
+                const buffer = buffers[Math.floor(Math.random() * buffers.length)];
+                const src = audioCtx.createBufferSource();
+                src.buffer = buffer;
+                src.connect(audioCtx.destination);
+                src.start(now);
+            } else {
+                // Short burst of filtered noise = mechanical click
+                const bufLen = Math.floor(audioCtx.sampleRate * 0.04);
+                const buf = audioCtx.createBuffer(1, bufLen, audioCtx.sampleRate);
+                const ch = buf.getChannelData(0);
+                for (let i = 0; i < bufLen; i++) {
+                    const env = Math.exp(-i / (bufLen * 0.08));
+                    ch[i] = (Math.random() * 2 - 1) * env;
+                }
+
+                const src = audioCtx.createBufferSource();
+                src.buffer = buf;
+
+                const filter = audioCtx.createBiquadFilter();
+                filter.type = 'bandpass';
+                filter.frequency.value = 2500;
+                filter.Q.value = 1.5;
+
+                const clickGain = audioCtx.createGain();
+                clickGain.gain.setValueAtTime(0.6, now);
+                clickGain.gain.exponentialRampToValueAtTime(0.001, now + 0.04);
+
+                src.connect(filter).connect(clickGain).connect(audioCtx.destination);
+                src.start(now);
+                src.stop(now + 0.05);
+
+                // Low thud for body
+                const thud = audioCtx.createOscillator();
+                thud.type = 'sine';
+                thud.frequency.setValueAtTime(150, now);
+                thud.frequency.exponentialRampToValueAtTime(50, now + 0.03);
+                const thudGain = audioCtx.createGain();
+                thudGain.gain.setValueAtTime(0.3, now);
+                thudGain.gain.exponentialRampToValueAtTime(0.001, now + 0.04);
+                thud.connect(thudGain).connect(audioCtx.destination);
+                thud.start(now);
+                thud.stop(now + 0.05);
             }
-
-            const src = audioCtx.createBufferSource();
-            src.buffer = buf;
-
-            const filter = audioCtx.createBiquadFilter();
-            filter.type = 'bandpass';
-            filter.frequency.value = 2500;
-            filter.Q.value = 1.5;
-
-            const clickGain = audioCtx.createGain();
-            clickGain.gain.setValueAtTime(0.6, now);
-            clickGain.gain.exponentialRampToValueAtTime(0.001, now + 0.04);
-
-            src.connect(filter).connect(clickGain).connect(audioCtx.destination);
-            src.start(now);
-            src.stop(now + 0.05);
-
-            // Low thud for body
-            const thud = audioCtx.createOscillator();
-            thud.type = 'sine';
-            thud.frequency.setValueAtTime(150, now);
-            thud.frequency.exponentialRampToValueAtTime(50, now + 0.03);
-            const thudGain = audioCtx.createGain();
-            thudGain.gain.setValueAtTime(0.3, now);
-            thudGain.gain.exponentialRampToValueAtTime(0.001, now + 0.04);
-            thud.connect(thudGain).connect(audioCtx.destination);
-            thud.start(now);
-            thud.stop(now + 0.05);
         }
 
         function updateSwitchUI() {
@@ -301,7 +410,7 @@
             playClickSound();
             if (isOn) {
                 if (humAudio && humAudio.paused) {
-                    humAudio.play().catch(() => {});
+                    humAudio.play().catch(() => { });
                 }
                 fadeHum(1, 0.3);
             } else {
